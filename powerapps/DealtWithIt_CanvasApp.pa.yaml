@@ -1,0 +1,637 @@
+# ============================================================================
+# DEALT WITH IT — MICROSOFT POWER APPS CANVAS APP (YAML SOURCE)
+# Matched to your actual 'Dealt With It' & 'Dealt_With_It_Users' Microsoft Lists:
+#   1. 'Dealt_With_It_Users' MS List Columns:
+#     - Title        (Display Name)
+#     - UserEmail    (Single line of text - Microsoft 365 UPN / Email)
+#     - AccessLevel  (Choice: 'Reporter', 'School', 'College')
+#     - UserRole     (Choice: 'Admin', 'Reporter')
+#     - Active       (Yes/No: true = 'Yes', false = 'No')
+#     - AssignedTeam (Single line of text)
+#   2. User Sync & Lifecycle Rules:
+#     - Auto-populates 'Dealt_With_It_Users' from all current users setup in the
+#       Microsoft 365 instance (Office365Users.SearchUserV2).
+#     - Users deleted/disabled in the MS instance are NEVER deleted from the MS
+#       List; instead they are updated to Active = No (false).
+#     - AccessLevel, UserRole, and Active are read from 'Dealt_With_It_Users' on
+#       first run (App.OnStart) and updated on every sync (tmrOfflineAutoSync).
+#     - Only Active = Yes users can submit reports or see reports.
+#     - Graph/IndexedDB sync telemetry is shown only when hovering over 'Synced'
+#       in the header bar (lblConnectionBadge.Tooltip), never as a home banner.
+# ============================================================================
+
+App As appinfo:
+    BackEnabled: =true
+    OnStart: |
+        =// 1. Load Logged-In Microsoft 365 User Profile
+        Set(varCurrentUserEmail, Lower(User().Email));
+        Set(varCurrentUserName, User().FullName);
+
+        // 2. Load Offline Queue from Local Device Storage (SaveData/LoadData)
+        LoadData(colOfflineQueue, "DealtWithItOfflineCache", true);
+
+        // 3. If Online: Sync Users from MS Instance -> 'Dealt_With_It_Users' MS List, Read AccessLevel/UserRole/Active, and Flush Offline Queue
+        If(
+            Connection.Connected,
+            Set(
+                varOrgConfig,
+                Coalesce(
+                    LookUp(Dealt_With_It_OrgConfig, IsActive = true),
+                    {
+                        OrgName: "College Campus Safety",
+                        Tagline: "Proactive Safety • Dealt With It",
+                        BrandColorHex: "#5B5FC7",
+                        TeamsChannelName: "Health & Safety Alerts"
+                    }
+                )
+            );
+
+            // 3a. Query all current users setup in the Microsoft 365 Instance
+            ClearCollect(
+                colMsInstanceUsers,
+                Filter(
+                    Office365Users.SearchUserV2({isSearchTermRequired: false, top: 500}).value,
+                    !IsBlank(Mail)
+                )
+            );
+            ClearCollect(colExistingListUsers, Dealt_With_It_Users);
+
+            // 3b. Auto-populate 'Dealt_With_It_Users' MS List with any current MS Instance user not yet in the list
+            ForAll(
+                colMsInstanceUsers As instUser,
+                If(
+                    instUser.AccountEnabled = true && IsBlank(LookUp(colExistingListUsers, Lower(UserEmail) = Lower(instUser.Mail))),
+                    Patch(
+                        Dealt_With_It_Users,
+                        Defaults(Dealt_With_It_Users),
+                        {
+                            Title: instUser.DisplayName,
+                            UserEmail: Lower(instUser.Mail),
+                            AccessLevel: { Value: "Reporter" },
+                            UserRole: { Value: "Reporter" },
+                            Active: true,
+                            AssignedTeam: Coalesce(instUser.Department, "School of Science & Estates")
+                        }
+                    )
+                )
+            );
+
+            // 3c. Users deleted or disabled in the MS instance are changed to Active = No (false) — NEVER deleted
+            ForAll(
+                colExistingListUsers As listUser,
+                If(
+                    IsBlank(LookUp(colMsInstanceUsers, Lower(Mail) = Lower(listUser.UserEmail) && AccountEnabled = true)) && listUser.Active = true,
+                    Patch(
+                        Dealt_With_It_Users,
+                        listUser,
+                        {
+                            Active: false
+                        }
+                    )
+                )
+            );
+
+            // 3d. Read AccessLevel ('Reporter', 'School', 'College'), UserRole ('Admin', 'Reporter'), and Active (Yes/No) on first run
+            Refresh(Dealt_With_It_Users);
+            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users);
+            Set(
+                varUserRoleRecord,
+                LookUp(colAllCurrentUsers, Lower(UserEmail) = varCurrentUserEmail)
+            );
+            Set(
+                varUserAccessLevel,
+                Coalesce(varUserRoleRecord.AccessLevel.Value, "Reporter")
+            );
+            Set(
+                varUserRole,
+                Coalesce(varUserRoleRecord.UserRole.Value, "Reporter")
+            );
+            Set(
+                varIsActiveUser,
+                If(IsBlank(varUserRoleRecord), false, varUserRoleRecord.Active = true)
+            );
+            Set(
+                varIsAdmin,
+                varIsActiveUser && varUserRole = "Admin"
+            );
+            Set(
+                varUserTeam,
+                Coalesce(varUserRoleRecord.AssignedTeam, "School of Science & Estates")
+            );
+            SaveData(varOrgConfig, "DealtWithItOrgCache");
+            SaveData(varUserRoleRecord, "DealtWithItRoleCache");
+
+            // 3e. Auto-Sync Any Offline Queued Reports from Local IndexedDB Cache to 'Dealt With It' MS List
+            If(
+                CountRows(colOfflineQueue) > 0,
+                Set(varSyncPhase, "UPLOADING");
+                Set(varUploadingBatchCount, CountRows(colOfflineQueue));
+                ForAll(
+                    colOfflineQueue As queuedItem,
+                    Patch(
+                        'Dealt With It',
+                        Defaults('Dealt With It'),
+                        {
+                            Title: queuedItem.IncidentRefId,
+                            'Telegram Sender': queuedItem.ReporterName & " (" & queuedItem.Team & ")",
+                            'Full Transcript': queuedItem.FullTranscript,
+                            'Reporter Email': queuedItem.ReporterEmail,
+                            Team: queuedItem.Team,
+                            'Further Action Required': queuedItem.FurtherActionRequired,
+                            'AI Processed': false
+                        }
+                    )
+                );
+                Clear(colOfflineQueue);
+                SaveData(colOfflineQueue, "DealtWithItOfflineCache");
+                Refresh('Dealt With It');
+                Set(varLastSyncedCount, varUploadingBatchCount);
+                Set(varLastSyncedTime, Text(Now(), "hh:mm:ss"));
+                Set(varSyncPhase, "UPLOAD_SUCCESS"),
+                Set(varLastSyncedTime, Text(Now(), "hh:mm:ss"));
+                Set(varSyncPhase, "IDLE_SYNCED")
+            ),
+            // Offline Startup Fallback
+            LoadData(varOrgConfig, "DealtWithItOrgCache", true);
+            LoadData(varUserRoleRecord, "DealtWithItRoleCache", true);
+            Set(varUserAccessLevel, Coalesce(varUserRoleRecord.AccessLevel.Value, "Reporter"));
+            Set(varUserRole, Coalesce(varUserRoleRecord.UserRole.Value, "Reporter"));
+            Set(varIsActiveUser, If(IsBlank(varUserRoleRecord), false, varUserRoleRecord.Active = true));
+            Set(varIsAdmin, varIsActiveUser && varUserRole = "Admin");
+            Set(varUserTeam, Coalesce(varUserRoleRecord.AssignedTeam, "School of Science & Estates"));
+            Set(varSyncPhase, If(CountRows(colOfflineQueue) > 0, "QUEUED_LOCAL_DB", "OFFLINE_IDLE"))
+        );
+
+        // 4. Set Dynamic Brand Color Token & Default Scope ('Reporter', 'School', 'College')
+        Set(varBrandColor, ColorValue(Coalesce(varOrgConfig.BrandColorHex, "#5B5FC7")));
+        Set(varSelectedScope, "Reporter");
+        Set(varStatusFilter, "ALL");
+
+Screens:
+  scrLogIncident:
+    Properties:
+      Fill: =RGBA(20, 20, 20, 1)
+    Children:
+      - conHeaderBar:
+          Control: GroupContainer@1.3.0
+          Variant: AutoLayout
+          Properties:
+            Fill: =RGBA(31, 31, 31, 1)
+            Width: =Parent.Width
+            Height: =72
+            LayoutDirection: =LayoutDirection.Horizontal
+            LayoutAlignItems: =LayoutAlignItems.Center
+            PaddingLeft: =16
+            PaddingRight: =16
+          Children:
+            - lblOrgTitle:
+                Control: Label@2.5.1
+                Properties:
+                    Text: =varOrgConfig.OrgName & " • " & varOrgConfig.Tagline
+                    Color: =RGBA(255, 255, 255, 1)
+                    FontWeight: =FontWeight.Bold
+                    Size: =14
+            - lblConnectionBadge:
+                Control: Label@2.5.1
+                Properties:
+                    # Compact 'Synced' header pill — Graph & MS List sync details are shown on hover via Tooltip (no home page banner)
+                    Text: =Switch(varSyncPhase, "UPLOADING", "↻ Syncing...", If(Connection.Connected, "● Synced (" & varUserAccessLevel & " • " & varUserRole & ")", "● Offline (" & CountRows(colOfflineQueue) & " queued)"))
+                    Tooltip: =If(varSyncPhase = "UPLOADING", "Microsoft Graph Sync: Uploading " & CountRows(colOfflineQueue) & " queued report(s) from IndexedDB to 'Dealt With It' MS List...", If(CountRows(colOfflineQueue) > 0, "Local IndexedDB Queue: " & CountRows(colOfflineQueue) & " report(s) awaiting upload to 'Dealt With It' MS List.", "Microsoft Graph Synced at " & Coalesce(varLastSyncedTime, "startup") & " | 'Dealt With It' & 'Dealt_With_It_Users' (" & CountRows(colAllCurrentUsers) & " users) synchronized. Active=" & If(varIsActiveUser, "Yes", "No")))
+                    Color: =If(CountRows(colOfflineQueue) > 0, RGBA(245, 158, 11, 1), If(Connection.Connected, RGBA(16, 185, 129, 1), RGBA(239, 68, 68, 1)))
+                    FontWeight: =FontWeight.Semibold
+                    Size: =11
+
+      - tmrOfflineAutoSync:
+          Control: Timer@2.1.0
+          Properties:
+            Duration: =10000
+            Repeat: =true
+            AutoStart: =true
+            Visible: =false
+            OnTimerEnd: |
+                =// On every sync: Update 'Dealt_With_It_Users' from MS Instance, refresh current user's AccessLevel/UserRole/Active, and flush offline reports
+                If(
+                    Connection.Connected,
+                    ClearCollect(
+                        colMsInstanceUsers,
+                        Filter(
+                            Office365Users.SearchUserV2({isSearchTermRequired: false, top: 500}).value,
+                            !IsBlank(Mail)
+                        )
+                    );
+                    Refresh(Dealt_With_It_Users);
+                    ClearCollect(colExistingListUsers, Dealt_With_It_Users);
+                    ForAll(
+                        colMsInstanceUsers As instUser,
+                        If(
+                            instUser.AccountEnabled = true && IsBlank(LookUp(colExistingListUsers, Lower(UserEmail) = Lower(instUser.Mail))),
+                            Patch(
+                                Dealt_With_It_Users,
+                                Defaults(Dealt_With_It_Users),
+                                {
+                                    Title: instUser.DisplayName,
+                                    UserEmail: Lower(instUser.Mail),
+                                    AccessLevel: { Value: "Reporter" },
+                                    UserRole: { Value: "Reporter" },
+                                    Active: true,
+                                    AssignedTeam: Coalesce(instUser.Department, "School of Science & Estates")
+                                }
+                            )
+                        )
+                    );
+                    ForAll(
+                        colExistingListUsers As listUser,
+                        If(
+                            IsBlank(LookUp(colMsInstanceUsers, Lower(Mail) = Lower(listUser.UserEmail) && AccountEnabled = true)) && listUser.Active = true,
+                            Patch(Dealt_With_It_Users, listUser, { Active: false })
+                        )
+                    );
+                    Refresh(Dealt_With_It_Users);
+                    ClearCollect(colAllCurrentUsers, Dealt_With_It_Users);
+                    Set(varUserRoleRecord, LookUp(colAllCurrentUsers, Lower(UserEmail) = varCurrentUserEmail));
+                    Set(varUserAccessLevel, Coalesce(varUserRoleRecord.AccessLevel.Value, "Reporter"));
+                    Set(varUserRole, Coalesce(varUserRoleRecord.UserRole.Value, "Reporter"));
+                    Set(varIsActiveUser, If(IsBlank(varUserRoleRecord), false, varUserRoleRecord.Active = true));
+                    Set(varIsAdmin, varIsActiveUser && varUserRole = "Admin");
+
+                    If(
+                        CountRows(colOfflineQueue) > 0,
+                        Set(varSyncPhase, "UPLOADING");
+                        Set(varUploadingBatchCount, CountRows(colOfflineQueue));
+                        ForAll(
+                            colOfflineQueue As queuedItem,
+                            Patch(
+                                'Dealt With It',
+                                Defaults('Dealt With It'),
+                                {
+                                    Title: queuedItem.IncidentRefId,
+                                    'Telegram Sender': queuedItem.ReporterName & " (" & queuedItem.Team & ")",
+                                    'Full Transcript': queuedItem.FullTranscript,
+                                    'Reporter Email': queuedItem.ReporterEmail,
+                                    Team: queuedItem.Team,
+                                    'Further Action Required': queuedItem.FurtherActionRequired,
+                                    'AI Processed': false
+                                }
+                            )
+                        );
+                        Clear(colOfflineQueue);
+                        SaveData(colOfflineQueue, "DealtWithItOfflineCache");
+                        Refresh('Dealt With It');
+                        Set(varLastSyncedCount, varUploadingBatchCount);
+                        Set(varLastSyncedTime, Text(Now(), "hh:mm:ss"));
+                        Set(varSyncPhase, "UPLOAD_SUCCESS")
+                    )
+                )
+
+      - txtVoiceTranscript:
+          Control: Classic/TextInput@2.3.2
+          Properties:
+            Default: =""
+            DisplayMode: =If(varIsActiveUser, DisplayMode.Edit, DisplayMode.Disabled)
+            HintText: =If(varIsActiveUser, "Tap microphone on your keyboard to dictate your 'Dealt with it' voice message (Who, Where, What hazard, When, and Action Taken)...", "Account Inactive (Active = No in Dealt_With_It_Users) — Only active users can submit reports.")
+            Mode: =TextMode.MultiLine
+            Width: =Parent.Width - 32
+            Height: =140
+            X: =16
+            Y: =96
+            Fill: =RGBA(41, 41, 41, 1)
+            Color: =RGBA(255, 255, 255, 1)
+            BorderColor: =varBrandColor
+
+      - frmPhotoAttachments:
+          Control: Form@2.4.2
+          Properties:
+            DataSource: ='Dealt With It'
+            DefaultMode: =If(varIsActiveUser, FormMode.New, FormMode.View)
+            Width: =Parent.Width - 32
+            Height: =130
+            X: =16
+            Y: =250
+
+      - togFurtherAction:
+          Control: Classic/Toggle@2.1.0
+          Properties:
+            Default: =false
+            DisplayMode: =If(varIsActiveUser, DisplayMode.Edit, DisplayMode.Disabled)
+            TrueText: ="Further Action Required (AI Hub will extract details)"
+            FalseText: ="Fully Remediated on the Spot"
+            X: =16
+            Y: =395
+            Width: =Parent.Width - 32
+            Color: =RGBA(255, 255, 255, 1)
+
+      - btnSubmitReport:
+          Control: Classic/Button@2.2.0
+          Properties:
+            # Only Active = Yes users can submit reports
+            DisplayMode: =If(varIsActiveUser, DisplayMode.Edit, DisplayMode.Disabled)
+            Text: =If(varIsActiveUser, "Submit Report", "Reporting Disabled (Active = No)")
+            Fill: =varBrandColor
+            Color: =RGBA(255, 255, 255, 1)
+            FontWeight: =FontWeight.Bold
+            Width: =Parent.Width - 32
+            Height: =54
+            X: =16
+            Y: =455
+            OnSelect: |
+                =If(
+                    !varIsActiveUser,
+                    Notify("Your account is marked Active = No in Dealt_With_It_Users. Only active users can submit reports.", NotificationType.Error),
+                    If(
+                        IsBlank(Trim(txtVoiceTranscript.Text)),
+                        Notify("Please dictate or enter the incident description before submitting.", NotificationType.Warning),
+                        Set(
+                            varGeneratedRefId,
+                            Text(Now(), "yyyymmdd-hhmm") & "-" & Lower(Left(Text(GUID()), 4))
+                        );
+                        If(
+                            Connection.Connected,
+                            Patch(
+                                'Dealt With It',
+                                Defaults('Dealt With It'),
+                                frmPhotoAttachments.Updates,
+                                {
+                                    Title: varGeneratedRefId,
+                                    'Telegram Sender': varCurrentUserName & " (" & varUserTeam & ")",
+                                    'Full Transcript': txtVoiceTranscript.Text,
+                                    Who: varCurrentUserName,
+                                    Where: "Analyzing via AI Hub...",
+                                    What: "Analyzing via AI Hub...",
+                                    When: Text(Now(), "dd mmm yyyy hh:mm"),
+                                    'Action Taken': "Pending AI Hub extraction...",
+                                    'Further Action Required': togFurtherAction.Value,
+                                    'Further Action': If(togFurtherAction.Value, "Pending AI Hub evaluation...", "None required"),
+                                    'Reporter Email': varCurrentUserEmail,
+                                    Team: varUserTeam,
+                                    'AI Processed': false
+                                }
+                            );
+                            Reset(txtVoiceTranscript);
+                            ResetForm(frmPhotoAttachments);
+                            Reset(togFurtherAction);
+                            Notify("Report " & varGeneratedRefId & " submitted! AI Hub is extracting 4W-A+F fields.", NotificationType.Success);
+                            Navigate(scrReportsHub, ScreenTransition.Fade),
+
+                            // OFFLINE: Cache in local device storage via Collect + SaveData
+                            Collect(
+                                colOfflineQueue,
+                                {
+                                    IncidentRefId: varGeneratedRefId,
+                                    FullTranscript: txtVoiceTranscript.Text,
+                                    ReporterName: varCurrentUserName,
+                                    ReporterEmail: varCurrentUserEmail,
+                                    Team: varUserTeam,
+                                    FurtherActionRequired: togFurtherAction.Value,
+                                    CreatedAt: Now()
+                                }
+                            );
+                            SaveData(colOfflineQueue, "DealtWithItOfflineCache");
+                            Reset(txtVoiceTranscript);
+                            Reset(togFurtherAction);
+                            Notify("Offline: Report " & varGeneratedRefId & " cached locally and will sync when reconnected!", NotificationType.Warning);
+                            Navigate(scrReportsHub, ScreenTransition.Fade)
+                        )
+                    )
+                )
+
+      - btnNavSettings:
+          Control: Classic/Button@2.2.0
+          Properties:
+            # Settings button is ONLY visible to active Administrators (UserRole = "Admin" && Active = true)
+            Visible: =varIsAdmin
+            Text: ="⚙️ Settings (Admin Only)"
+            Fill: =RGBA(41, 41, 41, 1)
+            Color: =RGBA(255, 255, 255, 1)
+            Width: =Parent.Width - 32
+            Height: =44
+            X: =16
+            Y: =555
+            OnSelect: =If(varIsAdmin, Navigate(scrAdminSettings, ScreenTransition.Fade))
+
+  scrReportsHub:
+    Properties:
+      Fill: =RGBA(20, 20, 20, 1)
+    Children:
+      - btnScopeReporter:
+          Control: Classic/Button@2.2.0
+          Properties:
+            Text: ="Reporter"
+            DisplayMode: =If(varIsActiveUser, DisplayMode.Edit, DisplayMode.Disabled)
+            Fill: =If(varSelectedScope = "Reporter", varBrandColor, RGBA(41, 41, 41, 1))
+            Width: =(Parent.Width - 48) / 3
+            Height: =40
+            X: =16
+            Y: =84
+            OnSelect: =Set(varSelectedScope, "Reporter")
+
+      - btnScopeSchool:
+          Control: Classic/Button@2.2.0
+          Properties:
+            Text: ="School"
+            Fill: =If(varSelectedScope = "School", varBrandColor, RGBA(41, 41, 41, 1))
+            DisplayMode: =If(varIsActiveUser && (varUserAccessLevel = "School" || varUserAccessLevel = "College"), DisplayMode.Edit, DisplayMode.Disabled)
+            Width: =(Parent.Width - 48) / 3
+            Height: =40
+            X: =24 + (Parent.Width - 48) / 3
+            Y: =84
+            OnSelect: =Set(varSelectedScope, "School")
+
+      - btnScopeCollege:
+          Control: Classic/Button@2.2.0
+          Properties:
+            Text: ="College"
+            Fill: =If(varSelectedScope = "College", varBrandColor, RGBA(41, 41, 41, 1))
+            DisplayMode: =If(varIsActiveUser && varUserAccessLevel = "College", DisplayMode.Edit, DisplayMode.Disabled)
+            Width: =(Parent.Width - 48) / 3
+            Height: =40
+            X: =32 + 2 * ((Parent.Width - 48) / 3)
+            Y: =84
+            OnSelect: =Set(varSelectedScope, "College")
+
+      - btnRefreshList:
+          Control: Classic/Button@2.2.0
+          Properties:
+            Text: ="↻ Refresh from 'Dealt With It' MS List"
+            Fill: =RGBA(41, 41, 41, 1)
+            Width: =Parent.Width - 32
+            Height: =36
+            X: =16
+            Y: =132
+            OnSelect: =Refresh('Dealt With It')
+
+      - galIncidents:
+          Control: Gallery@2.15.0
+          Variant: Vertical
+          Properties:
+            X: =16
+            Y: =176
+            Width: =Parent.Width - 32
+            Height: =Parent.Height - 240
+            # Only Active = Yes users (varIsActiveUser = true) can see reports
+            Items: |
+                =SortByColumns(
+                    Filter(
+                        'Dealt With It',
+                        varIsActiveUser &&
+                        (
+                            (varSelectedScope = "Reporter" && (Lower('Reporter Email') = varCurrentUserEmail || 'Author'.Email = User().Email)) ||
+                            (varSelectedScope = "School" && (varUserAccessLevel = "School" || varUserAccessLevel = "College") && Team = varUserTeam) ||
+                            (varSelectedScope = "College" && varUserAccessLevel = "College")
+                        ) &&
+                        (
+                            varStatusFilter = "ALL" ||
+                            (varStatusFilter = "ACTION_PENDING" && 'Further Action Required' = true) ||
+                            (varStatusFilter = "CLOSED" && 'Further Action Required' = false)
+                        )
+                    ),
+                    "Created",
+                    SortOrder.Descending
+                )
+          Children:
+            - lblCardTitleAndWhat:
+                Control: Label@2.5.1
+                Properties:
+                    Text: ="[" & ThisItem.Title & "] " & ThisItem.What
+                    FontWeight: =FontWeight.Bold
+                    Color: =RGBA(255, 255, 255, 1)
+            - lblCard4WA:
+                Control: Label@2.5.1
+                Properties:
+                    Text: ="Who: " & ThisItem.Who & " | Where: " & ThisItem.Where & " | When: " & ThisItem.When & Char(10) & "Action Taken: " & ThisItem.'Action Taken'
+                    Color: =RGBA(200, 200, 200, 1)
+            - lblCardFurtherAction:
+                Control: Label@2.5.1
+                Properties:
+                    Visible: =ThisItem.'Further Action Required'
+                    Text: ="⚠️ Further Action Required: " & ThisItem.'Further Action'
+                    Color: =RGBA(239, 68, 68, 1)
+                    FontWeight: =FontWeight.Semibold
+
+  scrAdminSettings:
+    Properties:
+      Fill: =RGBA(20, 20, 20, 1)
+      # Guard: Redirect non-administrators immediately if they navigate here
+      OnVisible: |
+        =If(
+            !varIsAdmin,
+            Navigate(scrLogIncident, ScreenTransition.None),
+            Refresh(Dealt_With_It_Users);
+            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+        )
+    Children:
+      - txtAdminOrgName:
+          Control: Classic/TextInput@2.3.2
+          Properties:
+            Default: =varOrgConfig.OrgName
+            X: =16
+            Y: =90
+            Width: =Parent.Width - 32
+      - txtAdminBrandHex:
+          Control: Classic/TextInput@2.3.2
+          Properties:
+            Default: =varOrgConfig.BrandColorHex
+            X: =16
+            Y: =145
+            Width: =Parent.Width - 32
+      - btnSaveBrandingToSharePoint:
+          Control: Classic/Button@2.2.0
+          Properties:
+            Text: ="Save Organization Branding to SharePoint"
+            Fill: =varBrandColor
+            X: =16
+            Y: =200
+            Width: =Parent.Width - 32
+            OnSelect: |
+                =If(
+                    varIsAdmin,
+                    Patch(
+                        Dealt_With_It_OrgConfig,
+                        LookUp(Dealt_With_It_OrgConfig, IsActive = true),
+                        {
+                            OrgName: txtAdminOrgName.Text,
+                            BrandColorHex: txtAdminBrandHex.Text
+                        }
+                    );
+                    Set(varBrandColor, ColorValue(txtAdminBrandHex.Text));
+                    Notify("Organization branding updated for all users!", NotificationType.Success)
+                )
+
+      - galUserAccessLevels:
+          Control: Gallery@2.15.0
+          Variant: Vertical
+          Properties:
+            # Full User List auto-populated from all current MS Instance users (Manage AccessLevel, UserRole, and Active Yes/No)
+            Visible: =varIsAdmin
+            Items: =SortByColumns(colAllCurrentUsers, "Title", SortOrder.Ascending)
+            X: =16
+            Y: =265
+            Width: =Parent.Width - 32
+            Height: =Parent.Height - 290
+          Children:
+            - lblUserRowInfo:
+                Control: Label@2.5.1
+                Properties:
+                    Text: =ThisItem.Title & " (" & ThisItem.UserEmail & ") — Access: " & ThisItem.AccessLevel.Value & " | Role: " & ThisItem.UserRole.Value & " | Active: " & If(ThisItem.Active, "Yes", "No")
+                    Color: =If(ThisItem.Active, RGBA(255, 255, 255, 1), RGBA(239, 68, 68, 1))
+                    FontWeight: =FontWeight.Bold
+                    Size: =11
+            - btnSetAccessReporter:
+                Control: Classic/Button@2.2.0
+                Properties:
+                    Text: ="Access: Reporter"
+                    Fill: =If(ThisItem.AccessLevel.Value = "Reporter", varBrandColor, RGBA(55, 55, 55, 1))
+                    OnSelect: |
+                        =If(
+                            varIsAdmin,
+                            Patch(Dealt_With_It_Users, ThisItem, { AccessLevel: { Value: "Reporter" } });
+                            Refresh(Dealt_With_It_Users);
+                            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+                        )
+            - btnSetAccessSchool:
+                Control: Classic/Button@2.2.0
+                Properties:
+                    Text: ="Access: School"
+                    Fill: =If(ThisItem.AccessLevel.Value = "School", varBrandColor, RGBA(55, 55, 55, 1))
+                    OnSelect: |
+                        =If(
+                            varIsAdmin,
+                            Patch(Dealt_With_It_Users, ThisItem, { AccessLevel: { Value: "School" } });
+                            Refresh(Dealt_With_It_Users);
+                            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+                        )
+            - btnSetAccessCollege:
+                Control: Classic/Button@2.2.0
+                Properties:
+                    Text: ="Access: College"
+                    Fill: =If(ThisItem.AccessLevel.Value = "College", varBrandColor, RGBA(55, 55, 55, 1))
+                    OnSelect: |
+                        =If(
+                            varIsAdmin,
+                            Patch(Dealt_With_It_Users, ThisItem, { AccessLevel: { Value: "College" } });
+                            Refresh(Dealt_With_It_Users);
+                            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+                        )
+            - btnToggleUserRole:
+                Control: Classic/Button@2.2.0
+                Properties:
+                    Text: ="Role: " & ThisItem.UserRole.Value
+                    Fill: =If(ThisItem.UserRole.Value = "Admin", varBrandColor, RGBA(55, 55, 55, 1))
+                    OnSelect: |
+                        =If(
+                            varIsAdmin,
+                            Patch(Dealt_With_It_Users, ThisItem, { UserRole: { Value: If(ThisItem.UserRole.Value = "Admin", "Reporter", "Admin") } });
+                            Refresh(Dealt_With_It_Users);
+                            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+                        )
+            - btnToggleUserActive:
+                Control: Classic/Button@2.2.0
+                Properties:
+                    Text: ="Active: " & If(ThisItem.Active, "Yes", "No")
+                    Fill: =If(ThisItem.Active, RGBA(16, 185, 129, 1), RGBA(239, 68, 68, 1))
+                    OnSelect: |
+                        =If(
+                            varIsAdmin,
+                            Patch(Dealt_With_It_Users, ThisItem, { Active: !ThisItem.Active });
+                            Refresh(Dealt_With_It_Users);
+                            ClearCollect(colAllCurrentUsers, Dealt_With_It_Users)
+                        )

@@ -1,0 +1,7 @@
+Title,UserEmail,AccessLevel,UserRole,Active,AssignedTeam
+"Darren Hankey","darren.hankey@college.ac.uk","College","Admin",TRUE,"School of Science & Estates"
+"Sue Baker","sue.baker@college.ac.uk","School","Reporter",TRUE,"School of Science & Estates"
+"Sarah Jenkins","sarah.jenkins@college.ac.uk","Reporter","Reporter",TRUE,"School of Science & Estates"
+"Marcus Vance","marcus.vance@college.ac.uk","Reporter","Reporter",TRUE,"School of Engineering"
+"Priya Patel","priya.patel@college.ac.uk","Reporter","Reporter",TRUE,"School of Hospitality"
+"Tom Bradley","tom.bradley@college.ac.uk","Reporter","Reporter",FALSE,"School of Science & Estates"

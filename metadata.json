@@ -1,0 +1,8 @@
+{
+  "name": "Dealt with it (MS Teams App)",
+  "description": "Voice-first proactive hazard and near-miss remediation app for Microsoft Teams using Copilot 4W-A+F and direct Microsoft Graph integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

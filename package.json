@@ -1,0 +1,9 @@
+{
+  "name": "dealt-with-it-workspace",
+  "private": true,
+  "scripts": {
+    "dev": "sh -c 'if [ ! -d pwa/node_modules ]; then npm --prefix pwa ci --no-audit --no-fund || npm --prefix pwa install --no-audit --no-fund; fi && exec npm --prefix pwa run dev'",
+    "build": "sh -c 'if [ ! -d pwa/node_modules ]; then npm --prefix pwa ci --no-audit --no-fund || npm --prefix pwa install --no-audit --no-fund; fi && npm --prefix pwa run build'",
+    "preview": "npm --prefix pwa run preview"
+  }
+}

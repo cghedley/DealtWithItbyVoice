@@ -1,0 +1,114 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "defaultValue": {},
+      "type": "Object"
+    },
+    "sharePointSiteUrl": {
+      "defaultValue": "https://yourtenant.sharepoint.com/sites/HealthAndSafety",
+      "type": "String"
+    },
+    "msListName": {
+      "defaultValue": "Dealt With It",
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_an_item_is_created": {
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": 1
+      },
+      "splitOn": "@triggerOutputs()?['body/value']",
+      "conditions": [
+        {
+          "expression": "@not(equals(triggerOutputs()?['body/AI_x0020_Processed'], true))"
+        }
+      ],
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_sharepointonline",
+          "operationId": "GetOnNewItems",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
+        },
+        "parameters": {
+          "dataset": "@parameters('sharePointSiteUrl')",
+          "table": "@parameters('msListName')"
+        }
+      }
+    }
+  },
+  "actions": {
+    "Create_text_with_GPT_using_a_prompt": {
+      "runAfter": {},
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_aibuilder",
+          "operationId": "Predict",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_aibuilder"
+        },
+        "parameters": {
+          "modelId": "DealtWithIt_4WAF_Extractor",
+          "item/FullTranscript": "@triggerOutputs()?['body/Full_x0020_Transcript']",
+          "item/Sender": "@triggerOutputs()?['body/Telegram_x0020_Sender']"
+        }
+      }
+    },
+    "Parse_JSON": {
+      "runAfter": {
+        "Create_text_with_GPT_using_a_prompt": [
+          "Succeeded"
+        ]
+      },
+      "type": "ParseJson",
+      "inputs": {
+        "content": "@outputs('Create_text_with_GPT_using_a_prompt')?['body/responsev2/predictionOutput/text']",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "Who": { "type": "string" },
+            "Where": { "type": "string" },
+            "What": { "type": "string" },
+            "When": { "type": "string" },
+            "ActionTaken": { "type": "string" },
+            "FurtherActionRequired": { "type": "boolean" },
+            "FurtherAction": { "type": "string" }
+          }
+        }
+      }
+    },
+    "Update_item_in_Dealt_With_It_List": {
+      "runAfter": {
+        "Parse_JSON": [
+          "Succeeded"
+        ]
+      },
+      "type": "OpenApiConnection",
+      "inputs": {
+        "host": {
+          "connectionName": "shared_sharepointonline",
+          "operationId": "PatchItem",
+          "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
+        },
+        "parameters": {
+          "dataset": "@parameters('sharePointSiteUrl')",
+          "table": "@parameters('msListName')",
+          "id": "@triggerOutputs()?['body/ID']",
+          "item/Title": "@triggerOutputs()?['body/Title']",
+          "item/Who": "@body('Parse_JSON')?['Who']",
+          "item/Where": "@body('Parse_JSON')?['Where']",
+          "item/What": "@body('Parse_JSON')?['What']",
+          "item/When": "@body('Parse_JSON')?['When']",
+          "item/Action_x0020_Taken": "@body('Parse_JSON')?['ActionTaken']",
+          "item/Further_x0020_Action_x0020_Required": "@body('Parse_JSON')?['FurtherActionRequired']",
+          "item/Further_x0020_Action": "@body('Parse_JSON')?['FurtherAction']",
+          "item/AI_x0020_Processed": true
+        }
+      }
+    }
+  }
+}
